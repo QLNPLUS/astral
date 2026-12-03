@@ -190,17 +190,26 @@ Future<String?> _currentUserSid() async {
   // 用绝对路径，避免在 Git Bash 等环境下 PATH 里的同名工具抢先命中
   final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
   try {
+    // whoami 的输出跟随控制台代码页（中文系统是 GBK），按 UTF-8 解码会抛
+    // FormatException 导致 SID 读不到；SID 本身是纯 ASCII，用 latin1
+    // 按字节直译即可安全匹配。
     final result = await Process.run(
       '$systemRoot\\System32\\whoami.exe',
       ['/user', '/fo', 'csv'],
-      stdoutEncoding: utf8,
+      stdoutEncoding: latin1,
     );
-    if (result.exitCode != 0) return null;
+    if (result.exitCode != 0) {
+      _startupLog(
+        'sid: whoami exit=${result.exitCode} stderr=${result.stderr}',
+      );
+      return null;
+    }
     final match = RegExp(
       r'S-1-[0-9]+-[0-9-]+',
     ).firstMatch(result.stdout.toString());
     return match?.group(0);
   } catch (e) {
+    _startupLog('sid: exception $e');
     FileLogger().warning('Failed to read current user sid: $e');
     return null;
   }
@@ -293,12 +302,22 @@ String _unescapeXml(String value) => value
 /// 已是期望配置时直接复用，不再重建：旧实现每次启动都 `/f` 重建任务，
 /// 会把用户手工调整过的任务（触发器、电池策略等）覆盖掉。
 Future<_CommandOutcome> _createLogonTask() async {
+  final elevation = await _elevationState();
+  _startupLog(
+    'createLogonTask: begin token=$elevation exe=${Platform.resolvedExecutable}',
+  );
+
   final existing = await _queryTaskXml();
+  _startupLog(
+    'createLogonTask: existing task = '
+    '${existing == null ? 'none' : (_matchesDesiredTaskConfig(existing) ? 'ok' : 'mismatch')}',
+  );
   if (existing != null && _matchesDesiredTaskConfig(existing)) {
     return const _CommandOutcome(true, null);
   }
 
   final userSid = await _currentUserSid();
+  _startupLog('createLogonTask: sid = $userSid');
   if (userSid == null) {
     return const _CommandOutcome(false, 'whoami: 无法读取当前用户 SID');
   }
@@ -311,6 +330,7 @@ Future<_CommandOutcome> _createLogonTask() async {
         userSid: userSid,
       ),
     );
+    _startupLog('createLogonTask: xml -> ${xmlFile.path}');
     final result = await Process.run('schtasks', [
       '/create',
       '/tn',
@@ -319,6 +339,10 @@ Future<_CommandOutcome> _createLogonTask() async {
       xmlFile.path,
       '/f',
     ]);
+    _startupLog(
+      'createLogonTask: schtasks exit=${result.exitCode} '
+      'stdout="${result.stdout}" stderr="${result.stderr}"',
+    );
     if (result.exitCode != 0) {
       return _CommandOutcome(
         false,
@@ -326,6 +350,7 @@ Future<_CommandOutcome> _createLogonTask() async {
       );
     }
   } catch (e) {
+    _startupLog('createLogonTask: exception $e');
     return _CommandOutcome(false, 'schtasks create exception: $e');
   } finally {
     try {
@@ -338,7 +363,9 @@ Future<_CommandOutcome> _createLogonTask() async {
 
   // 退出码为 0 也不能完全信任，回读任务确认关键设置真的写进去了
   final created = await _queryTaskXml();
-  if (created == null || !_matchesDesiredTaskConfig(created)) {
+  final verified = created != null && _matchesDesiredTaskConfig(created);
+  _startupLog('createLogonTask: verify = $verified');
+  if (!verified) {
     return const _CommandOutcome(false, 'schtasks: 任务写入后校验不通过');
   }
   return const _CommandOutcome(true, null);
@@ -360,6 +387,45 @@ Future<_CommandOutcome> _deleteLogonTask() async {
     return _CommandOutcome(false, _describeCommand('schtasks delete', result));
   } catch (e) {
     return _CommandOutcome(false, 'schtasks delete exception: $e');
+  }
+}
+
+/// 开机自启的诊断日志：Release 版也会写，便于排查注册失败。
+/// 写入 exe 同目录下的 log/startup.log，失败时静默忽略。
+void _startupLog(String message) {
+  try {
+    final executableDir = File(Platform.resolvedExecutable).parent.path;
+    final logDir = Directory('$executableDir${Platform.pathSeparator}log');
+    if (!logDir.existsSync()) {
+      logDir.createSync(recursive: true);
+    }
+    final logFile = File('${logDir.path}${Platform.pathSeparator}startup.log');
+    if (logFile.existsSync() && logFile.lengthSync() > 1024 * 1024) {
+      logFile.writeAsStringSync('', flush: true);
+    }
+    logFile.writeAsStringSync(
+      '[${DateTime.now().toIso8601String()}] $message\n',
+      mode: FileMode.append,
+      flush: true,
+    );
+  } catch (_) {
+    // 诊断日志写入失败不影响主流程
+  }
+}
+
+/// 判断当前进程是否以管理员令牌运行（S-1-16-12288 = High Mandatory Level）。
+Future<String> _elevationState() async {
+  final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+  try {
+    final result = await Process.run('$systemRoot\\System32\\whoami.exe', [
+      '/groups',
+    ]);
+    if (result.exitCode != 0) return 'unknown(whoami exit=${result.exitCode})';
+    return result.stdout.toString().contains('S-1-16-12288')
+        ? 'elevated'
+        : 'not-elevated';
+  } catch (e) {
+    return 'unknown($e)';
   }
 }
 
@@ -400,28 +466,37 @@ Future<StartupRegistrationResult> handleStartupSetting(bool enable) async {
     );
   }
 
+  _startupLog('handleStartupSetting: enable=$enable');
   final taskOutcome = await _createLogonTask();
   if (taskOutcome.ok) {
     // 任务计划程序可用时清掉 Run 键兜底，避免登录后重复启动
     await _deleteRunKey();
+    _startupLog('handleStartupSetting: task registered');
     return const StartupRegistrationResult(
       StartupRegistrationStatus.taskScheduler,
     );
   }
 
+  _startupLog(
+    'handleStartupSetting: task failed -> ${taskOutcome.error}',
+  );
   FileLogger().warning(
     'Logon task registration failed, fall back to run key: ${taskOutcome.error}',
   );
 
   final runKeyOutcome = await _writeRunKey(command);
+  _startupLog('handleStartupSetting: runKey ok=${runKeyOutcome.ok}');
   if (runKeyOutcome.ok) {
-    return const StartupRegistrationResult(
+    // 把计划任务失败的原因一并带回 UI，避免「无管理员权限」这种猜测性提示
+    return StartupRegistrationResult(
       StartupRegistrationStatus.runKey,
+      taskOutcome.error,
     );
   }
 
   final error = 'task: ${taskOutcome.error}; runKey: ${runKeyOutcome.error}';
   FileLogger().error('Failed to register startup: $error');
+  _startupLog('handleStartupSetting: failed -> $error');
   return StartupRegistrationResult(StartupRegistrationStatus.failed, error);
 }
 

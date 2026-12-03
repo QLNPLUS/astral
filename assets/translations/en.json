@@ -55,7 +55,7 @@
   "startup_register_ok_title": "Startup enabled",
   "startup_register_ok_message": "A logon startup task was registered. Astral will start automatically after you sign in to Windows.",
   "startup_register_run_key_title": "Added to current user startup",
-  "startup_register_run_key_message": "Administrator privileges are unavailable, so the login startup was registered through the registry Run key. A UAC prompt may appear at sign-in if the app needs elevation.",
+  "startup_register_run_key_message": "The scheduled task could not be created, so the login startup was registered through the registry Run key. A UAC prompt may appear at sign-in if the app needs elevation.",
   "startup_register_failed_title": "Failed to enable startup",
   "startup_register_failed_message": "The system rejected the startup registration. Try running Astral as administrator and enable it again.",
   "listen_list": "Listen List",

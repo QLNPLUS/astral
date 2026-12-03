@@ -55,7 +55,7 @@
   "startup_register_ok_title": "已开启开机自启动",
   "startup_register_ok_message": "已注册登录启动任务，登录 Windows 后会自动启动 Astral。",
   "startup_register_run_key_title": "已写入当前用户启动项",
-  "startup_register_run_key_message": "无管理员权限，已改用注册表 Run 项注册登录自启。若程序需要管理员权限，登录时会弹出 UAC 确认。",
+  "startup_register_run_key_message": "计划任务未能创建，已回退为注册表 Run 项。若程序需要管理员权限，登录时会弹出 UAC 确认。",
   "startup_register_failed_title": "开启开机自启动失败",
   "startup_register_failed_message": "系统拒绝了启动项注册，请尝试以管理员身份运行本程序后再开启。",
   "listen_list": "监听列表",

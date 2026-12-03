@@ -97,7 +97,10 @@ class StartupPage extends BaseSettingsPage {
         AppSnackBars.show(
           context,
           title: LocaleKeys.startup_register_run_key_title.tr(),
-          message: LocaleKeys.startup_register_run_key_message.tr(),
+          message: _withDetail(
+            LocaleKeys.startup_register_run_key_message.tr(),
+            result.error,
+          ),
           backgroundColor: Colors.orange.shade800,
           icon: Icons.info_outline,
         );
@@ -106,7 +109,10 @@ class StartupPage extends BaseSettingsPage {
         AppSnackBars.show(
           context,
           title: LocaleKeys.startup_register_failed_title.tr(),
-          message: LocaleKeys.startup_register_failed_message.tr(),
+          message: _withDetail(
+            LocaleKeys.startup_register_failed_message.tr(),
+            result.error,
+          ),
           backgroundColor: Theme.of(context).colorScheme.error,
           icon: Icons.error_outline,
         );
@@ -115,5 +121,11 @@ class StartupPage extends BaseSettingsPage {
       case StartupRegistrationStatus.notSupported:
         return;
     }
+  }
+
+  /// 把系统返回的原始错误附在提示后面，便于用户反馈问题时定位。
+  String _withDetail(String message, String? detail) {
+    if (detail == null || detail.isEmpty) return message;
+    return '$message\n\n$detail';
   }
 }
