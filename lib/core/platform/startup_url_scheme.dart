@@ -375,9 +375,11 @@ Future<_CommandOutcome> _deleteLogonTask() async {
 /// 可以创建成功）；若因权限不足创建失败，回退到 `HKCU\...\Run` 注册表项
 /// （不需要管理员权限），并返回结果供 UI 提示，避免“开关显示已开启但实际无效”。
 Future<StartupRegistrationResult> handleStartupSetting(bool enable) async {
-  if (!Platform.isWindows) return const StartupRegistrationResult(
-    StartupRegistrationStatus.notSupported,
-  );
+  if (!Platform.isWindows) {
+    return const StartupRegistrationResult(
+      StartupRegistrationStatus.notSupported,
+    );
+  }
 
   final command = '"${Platform.resolvedExecutable}" --autostart';
 
