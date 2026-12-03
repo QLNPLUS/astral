@@ -27,13 +27,16 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
-  });
-
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // 刻意不再在首帧回调里调用 Show()：
+  // window_manager 的“启动后最小化 / 开机自启后隐藏窗口”是 Dart 端在
+  // 首帧之后调用 hide() 实现的（见 lib/core/platform/window_manager.dart），
+  // 而这份 runner 模板原本会在首帧后无条件 Show()，把 hide() 覆盖掉，
+  // 导致该设置看起来完全没生效。
+  // 现在窗口的可见性完全交给 Dart 端控制：首帧渲染完成后由 Dart 调用
+  // windowManager.show() 或 windowManager.hide()。
+  //
+  // 保留 ForceRedraw：确保引擎有首帧可以渲染，
+  // Dart 端的 addPostFrameCallback 会在这一帧之后执行。
   flutter_controller_->ForceRedraw();
 
   return true;

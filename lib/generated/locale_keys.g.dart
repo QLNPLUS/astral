@@ -56,6 +56,15 @@ abstract class  LocaleKeys {
   static const startup_minimize_desc = 'startup_minimize_desc';
   static const startup_auto_connect = 'startup_auto_connect';
   static const startup_auto_connect_desc = 'startup_auto_connect_desc';
+  static const startup_register_ok_title = 'startup_register_ok_title';
+  static const startup_register_ok_message = 'startup_register_ok_message';
+  static const startup_register_run_key_title =
+      'startup_register_run_key_title';
+  static const startup_register_run_key_message =
+      'startup_register_run_key_message';
+  static const startup_register_failed_title = 'startup_register_failed_title';
+  static const startup_register_failed_message =
+      'startup_register_failed_message';
   static const listen_list = 'listen_list';
   static const edit_listen_item = 'edit_listen_item';
   static const listen_item = 'listen_item';

@@ -94,9 +94,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   HANDLE hMutex = CreateMutexW(NULL, TRUE, L"AstralAppSingleInstanceMutex");
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    HWND hWnd = NULL;
-    EnumWindows(EnumWindowsProc, (LPARAM)&hWnd);
-    
+    // 注意：EnumWindowsProc 的 lParam 是 WindowSearchParams*，
+    // 旧代码直接把 &hWnd（HWND*）传进去，回调读写的却是 WindowSearchParams 的字段，
+    // 属于越界读写（会写坏栈内存且几乎永远找不到窗口）。
+    // 自动启动与手动打开撞在一起时尤其容易踩到，这里改用正确的结构体。
+    WindowSearchParams params;
+    params.targetTitle = L"";
+    params.foundWindow = nullptr;
+    EnumWindows(EnumWindowsProc, reinterpret_cast<LPARAM>(&params));
+
+    HWND hWnd = params.foundWindow;
     if (hWnd != NULL) {
       if (IsIconic(hWnd)) {
         ShowWindow(hWnd, SW_RESTORE);

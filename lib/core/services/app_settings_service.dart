@@ -153,10 +153,19 @@ class AppSettingsService {
     await _repo.update((s) => s.displayMode = mode.index);
   }
 
-  Future<void> setStartup(bool value) async {
+  Future<StartupRegistrationResult> setStartup(bool value) async {
     startupState.setStartup(value);
     await _repo.update((s) => s.startup = value);
-    await handleStartupSetting(value);
+
+    final result = await handleStartupSetting(value);
+
+    // 注册失败时回滚开关，避免出现“界面显示已开启、实际没有任何启动项”的假象
+    if (value && result.status == StartupRegistrationStatus.failed) {
+      startupState.setStartup(false);
+      await _repo.update((s) => s.startup = false);
+    }
+
+    return result;
   }
 
   Future<void> setStartupMinimize(bool value) async {
