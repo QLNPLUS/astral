@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'package:astral/core/bootstrap/file_logger.dart';
 
@@ -117,49 +118,248 @@ Future<_CommandOutcome> _writeRunKey(String command) async {
   }
 }
 
-/// 创建“登录时启动”的计划任务（ONLOGON）。
-/// 需要管理员权限：`schtasks /create` 的 ONLOGON 任务在普通权限下会被拒绝访问。
-Future<_CommandOutcome> _createLogonTask(String command) async {
+/// 读取已注册的计划任务 XML；任务不存在或读取失败时返回 null。
+///
+/// `schtasks /xml` 的输出是 UTF-16，按原始字节读取后再自行解码，
+/// 避免 systemEncoding 把 XML 解成乱码导致无法校验。
+Future<String?> _queryTaskXml() async {
   try {
+    final process = await Process.start('schtasks', [
+      '/query',
+      '/tn',
+      _taskName,
+      '/xml',
+    ]);
+    final stdoutFuture = process.stdout.expand((chunk) => chunk).toList();
+    final stderrFuture = process.stderr.expand((chunk) => chunk).toList();
+    final exitCode = await process.exitCode;
+    final stdout = await stdoutFuture;
+    await stderrFuture;
+    if (exitCode != 0) return null;
+    return _decodeTaskXml(stdout);
+  } catch (e) {
+    FileLogger().warning('Failed to query startup task xml: $e');
+    return null;
+  }
+}
+
+String _decodeTaskXml(List<int> bytes) {
+  if (bytes.length >= 2) {
+    if (bytes[0] == 0xFF && bytes[1] == 0xFE) {
+      return _decodeUtf16(bytes, from: 2, littleEndian: true);
+    }
+    if (bytes[0] == 0xFE && bytes[1] == 0xFF) {
+      return _decodeUtf16(bytes, from: 2, littleEndian: false);
+    }
+  }
+  return utf8.decode(bytes, allowMalformed: true);
+}
+
+String _decodeUtf16(
+  List<int> bytes, {
+  required int from,
+  required bool littleEndian,
+}) {
+  final buffer = StringBuffer();
+  for (var i = from; i + 1 < bytes.length; i += 2) {
+    final low = littleEndian ? bytes[i] : bytes[i + 1];
+    final high = littleEndian ? bytes[i + 1] : bytes[i];
+    buffer.writeCharCode((high << 8) | low);
+  }
+  return buffer.toString();
+}
+
+/// 任务计划程序接受的 XML 是 UTF-16 编码，这里手工编码成带 BOM 的 UTF-16LE。
+List<int> _encodeUtf16Le(String text) {
+  final bytes = <int>[0xFF, 0xFE];
+  for (final unit in text.codeUnits) {
+    bytes
+      ..add(unit & 0xFF)
+      ..add((unit >> 8) & 0xFF);
+  }
+  return bytes;
+}
+
+Future<File> _writeTaskXmlFile(String xml) async {
+  final file = File('${Directory.systemTemp.path}/astral_startup_task.xml');
+  await file.writeAsBytes(_encodeUtf16Le(xml), flush: true);
+  return file;
+}
+
+Future<String?> _currentUserSid() async {
+  // 用绝对路径，避免在 Git Bash 等环境下 PATH 里的同名工具抢先命中
+  final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
+  try {
+    final result = await Process.run(
+      '$systemRoot\\System32\\whoami.exe',
+      ['/user', '/fo', 'csv'],
+      stdoutEncoding: utf8,
+    );
+    if (result.exitCode != 0) return null;
+    final match = RegExp(
+      r'S-1-[0-9]+-[0-9-]+',
+    ).firstMatch(result.stdout.toString());
+    return match?.group(0);
+  } catch (e) {
+    FileLogger().warning('Failed to read current user sid: $e');
+    return null;
+  }
+}
+
+/// 生成计划任务 XML。
+///
+/// schtasks 命令行只能建出「登录时启动」的骨架，电池策略、补跑与执行超时
+/// 都会被填成默认值，其中默认的 `DisallowStartIfOnBatteries=true` 会让
+/// 笔记本在电池供电时完全不启动。所以这里用 XML 导入来写全这些设置。
+String _buildTaskXml({
+  required String executablePath,
+  required String userSid,
+}) {
+  final command = '"${_escapeXml(executablePath)}"';
+  return '''<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Astral 自动启动（用户登录时运行）</Description>
+  </RegistrationInfo>
+  <Principals>
+    <Principal id="Author">
+      <UserId>$userSid</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+  </Settings>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>$userSid</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$command</Command>
+      <Arguments>--autostart</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+''';
+}
+
+bool _matchesDesiredTaskConfig(String xml) {
+  final text = _unescapeXml(xml);
+  // schtasks 回读时不会回写 StopIfGoingOnBatteries，只校验能稳定读到的项
+  return text.contains(Platform.resolvedExecutable) &&
+      text.contains('<LogonTrigger') &&
+      !text.contains('<BootTrigger') &&
+      _hasTaskSetting(text, 'DisallowStartIfOnBatteries', 'false') &&
+      _hasTaskSetting(text, 'StartWhenAvailable', 'true');
+}
+
+bool _hasTaskSetting(String xml, String name, String value) =>
+    RegExp('<$name>$value</$name>').hasMatch(xml);
+
+String _escapeXml(String value) => value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+
+String _unescapeXml(String value) => value
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&');
+
+/// 创建（或修正）「登录时启动」的计划任务。
+///
+/// 已是期望配置时直接复用，不再重建：旧实现每次启动都 `/f` 重建任务，
+/// 会把用户手工调整过的任务（触发器、电池策略等）覆盖掉。
+Future<_CommandOutcome> _createLogonTask() async {
+  final existing = await _queryTaskXml();
+  if (existing != null && _matchesDesiredTaskConfig(existing)) {
+    return const _CommandOutcome(true, null);
+  }
+
+  final userSid = await _currentUserSid();
+  if (userSid == null) {
+    return const _CommandOutcome(false, 'whoami: 无法读取当前用户 SID');
+  }
+
+  File? xmlFile;
+  try {
+    xmlFile = await _writeTaskXmlFile(
+      _buildTaskXml(
+        executablePath: Platform.resolvedExecutable,
+        userSid: userSid,
+      ),
+    );
     final result = await Process.run('schtasks', [
       '/create',
       '/tn',
       _taskName,
-      '/tr',
-      command,
-      '/sc',
-      'ONLOGON',
-      '/rl',
-      'HIGHEST',
+      '/xml',
+      xmlFile.path,
       '/f',
     ]);
     if (result.exitCode != 0) {
-      return _CommandOutcome(false, _describeCommand('schtasks create', result));
-    }
-
-    // 退出码为 0 也不能完全信任，再查询一次确认任务真的存在
-    final query = await Process.run('schtasks', [
-      '/query',
-      '/tn',
-      _taskName,
-    ]);
-    if (query.exitCode != 0) {
       return _CommandOutcome(
         false,
-        _describeCommand('schtasks query', query),
+        _describeCommand('schtasks create', result),
       );
     }
-    return const _CommandOutcome(true, null);
   } catch (e) {
     return _CommandOutcome(false, 'schtasks create exception: $e');
+  } finally {
+    try {
+      final file = xmlFile;
+      if (file != null) await file.delete();
+    } catch (_) {
+      // 临时文件清理失败不影响注册结果
+    }
   }
+
+  // 退出码为 0 也不能完全信任，回读任务确认关键设置真的写进去了
+  final created = await _queryTaskXml();
+  if (created == null || !_matchesDesiredTaskConfig(created)) {
+    return const _CommandOutcome(false, 'schtasks: 任务写入后校验不通过');
+  }
+  return const _CommandOutcome(true, null);
 }
 
-Future<void> _deleteLogonTask() async {
+Future<_CommandOutcome> _deleteLogonTask() async {
   try {
-    await Process.run('schtasks', ['/delete', '/tn', _taskName, '/f']);
+    final result = await Process.run('schtasks', [
+      '/delete',
+      '/tn',
+      _taskName,
+      '/f',
+    ]);
+    if (result.exitCode == 0) return const _CommandOutcome(true, null);
+
+    // 任务本来就不存在时删除会失败，用查询结果兜底判定
+    final existing = await _queryTaskXml();
+    if (existing == null) return const _CommandOutcome(true, null);
+    return _CommandOutcome(false, _describeCommand('schtasks delete', result));
   } catch (e) {
-    FileLogger().warning('Failed to remove startup task: $e');
+    return _CommandOutcome(false, 'schtasks delete exception: $e');
   }
 }
 
@@ -184,14 +384,21 @@ Future<StartupRegistrationResult> handleStartupSetting(bool enable) async {
   await _removeLegacyStartupShortcut();
 
   if (!enable) {
-    await _deleteLogonTask();
+    final taskOutcome = await _deleteLogonTask();
     await _deleteRunKey();
+    if (!taskOutcome.ok) {
+      FileLogger().error('Failed to disable startup: ${taskOutcome.error}');
+      return StartupRegistrationResult(
+        StartupRegistrationStatus.failed,
+        taskOutcome.error,
+      );
+    }
     return const StartupRegistrationResult(
       StartupRegistrationStatus.disabled,
     );
   }
 
-  final taskOutcome = await _createLogonTask(command);
+  final taskOutcome = await _createLogonTask();
   if (taskOutcome.ok) {
     // 任务计划程序可用时清掉 Run 键兜底，避免登录后重复启动
     await _deleteRunKey();
