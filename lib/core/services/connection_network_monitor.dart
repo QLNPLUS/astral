@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:astral/core/perf/perf_counters.dart';
+import 'package:astral/core/perf/perf_flags.dart';
 import 'package:astral/core/services/notification_service.dart';
 import 'package:astral/core/services/service_manager.dart';
 import 'package:astral/core/states/connection_state.dart';
@@ -12,13 +14,40 @@ import 'package:astral/src/rust/api/simple.dart';
 class ConnectionNetworkMonitor {
   Timer? _timer;
   bool _busy = false;
+  /// 1 秒心跳计数：优化开关全关时恒为 1，与原实现逐拍一致
+  int _heartbeat = 0;
   int connectionDuration = 0;
 
   bool get isActive => _timer != null;
 
+  /// 当前生效的轮询间隔。
+  ///
+  /// 未开启任何优化时固定 1 秒，行为与原实现完全一致；
+  /// - 优化 2：连接建立后前 10 秒仍是 1 秒，之后降到 3 秒；
+  /// - 优化 3：窗口隐藏（托盘）时降到 10 秒。
+  int get _requiredHeartbeats {
+    final flags = PerfFlags.instance;
+    final inBackground = ServiceManager().uiState.isInBackground.value;
+
+    if (flags.backgroundThrottle.value && inBackground) {
+      return 10;
+    }
+    if (flags.pollingThrottle.value) {
+      return connectionDuration < 10 ? 1 : 3;
+    }
+    return 1;
+  }
+
   void start() {
     _timer?.cancel();
+    _heartbeat = 0;
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _heartbeat++;
+      if (_heartbeat < _requiredHeartbeats) {
+        PerfCounters.instance.pollingSkipped++;
+        return;
+      }
+      _heartbeat = 0;
       unawaited(tick());
     });
   }
@@ -37,13 +66,21 @@ class ConnectionNetworkMonitor {
     if (_busy) return;
     _busy = true;
     connectionDuration++;
+    PerfCounters.instance.pollingTicks++;
+
+    // 优化 3 生效且窗口在后台时，跳过只服务于界面的状态刷新
+    final skipUiWork =
+        PerfFlags.instance.backgroundThrottle.value &&
+        ServiceManager().uiState.isInBackground.value &&
+        !Platform.isAndroid;
 
     try {
       try {
+        PerfCounters.instance.ffiCalls++;
         final runningInfo = await getRunningInfo();
         final data = jsonDecode(runningInfo);
         final ipv4 = extractIpv4Address(data);
-        if (isValidRuntimeIpv4(ipv4)) {
+        if (!skipUiWork && isValidRuntimeIpv4(ipv4)) {
           ServiceManager().networkConfig.updateIpv4(ipv4);
         }
       } catch (_) {
@@ -51,9 +88,12 @@ class ConnectionNetworkMonitor {
       }
 
       try {
+        PerfCounters.instance.ffiCalls++;
         final netStatus = await getNetworkStatus();
         final previousProxyCidrs = extractProxyCidrs();
-                  ServiceManager().connectionState.netStatus.value = netStatus;
+        if (!skipUiWork) {
+          ServiceManager().connectionState.netStatus.value = netStatus;
+        }
 
         // 当 peer 子网代理路由发生变化时，刷新 Android VPN 路由。
         if (Platform.isAndroid &&

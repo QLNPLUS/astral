@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:astral/core/perf/perf_flags.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
 
@@ -10,6 +11,7 @@ class FileLogger {
   IOSink? _logSink;
   final int _maxFileSize = 10 * 1024 * 1024; // 10MB
   bool _isInitialized = false;
+  bool _enabled = false;
   final _logQueue = <String>[];
   Timer? _flushTimer;
 
@@ -19,14 +21,21 @@ class FileLogger {
     return _instance!;
   }
 
+  /// 日志目录（exe 同目录下的 log/），供设置页展示
+  String get logDirectoryPath => path.join(
+    File(Platform.resolvedExecutable).parent.path,
+    'log',
+  );
+
   FileLogger._internal();
 
   /// 初始化文件日志系统
   Future<void> init() async {
     if (_isInitialized) return;
 
-    // 只在 Debug 模式下初始化文件日志
-    if (!kDebugMode) {
+    // Debug 构建始终写文件；Release 下只有开启「诊断日志」开关才写
+    _enabled = kDebugMode || PerfFlags.instance.diagFileLog.value;
+    if (!_enabled) {
       _isInitialized = true; // 标记为已初始化，但不创建文件
       return;
     }
@@ -50,8 +59,8 @@ class FileLogger {
 
       _logFile = File(logFilePath);
 
-      // 每次启动清空日志文件
-      if (await _logFile!.exists()) {
+      // Debug 下每次启动清空；Release 开启诊断时保留历史，便于回溯上次会话
+      if (kDebugMode && await _logFile!.exists()) {
         await _logFile!.delete();
       }
       await _logFile!.create();
@@ -79,14 +88,78 @@ class FileLogger {
     }
   }
 
+  /// 运行时开关文件日志（设置页切换「诊断日志」时调用，无需重启）
+  Future<void> setEnabled(bool value) async {
+    if (_enabled == value) return;
+    _enabled = value;
+    if (value) {
+      _isInitialized = false;
+      await init();
+    } else {
+      _flushTimer?.cancel();
+      _flushTimer = null;
+      try {
+        await _logSink?.flush();
+        await _logSink?.close();
+      } catch (_) {
+        // 关闭失败不影响后续流程
+      }
+      _logSink = null;
+    }
+  }
+
+  /// 无条件的崩溃日志：不依赖任何开关与初始化状态，
+  /// 只有真正出错时才会写，正常运行时零成本。
+  Future<void> writeCrashLog(String message, {StackTrace? stackTrace}) async {
+    try {
+      final executableDir = File(Platform.resolvedExecutable).parent.path;
+      final logDir = Directory(path.join(executableDir, 'log'));
+      if (!await logDir.exists()) {
+        await logDir.create(recursive: true);
+      }
+      final crashFile = File(path.join(logDir.path, 'crash.log'));
+      if (await crashFile.exists() &&
+          await crashFile.length() > 2 * 1024 * 1024) {
+        await crashFile.writeAsString('');
+      }
+      final entry = StringBuffer()
+        ..writeln('[${DateTime.now()}] $message')
+        ..writeln('可执行文件: ${Platform.resolvedExecutable}');
+      if (stackTrace != null) {
+        entry.writeln('Stack Trace:\n$stackTrace');
+      }
+      await crashFile.writeAsString(
+        entry.toString(),
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {
+      // 崩溃日志写入失败时不能再抛异常
+    }
+  }
+
+  static int _levelPriority(String level) => switch (level) {
+    'ERROR' => LogLevel.error.priority,
+    'WARNING' => LogLevel.warn.priority,
+    'INFO' => LogLevel.info.priority,
+    'DEBUG' => LogLevel.debug.priority,
+    _ => LogLevel.info.priority,
+  };
+
   /// 记录日志（带级别）
   Future<void> log(
     String level,
     String message, {
     StackTrace? stackTrace,
   }) async {
-    // Release 模式下不写入文件
-    if (!kDebugMode || !_isInitialized) return;
+    if (!_isInitialized || !_enabled) return;
+
+    // Debug 构建输出全部；Release 按「诊断日志级别」过滤
+    final threshold =
+        kDebugMode
+            ? LogLevel.debug.priority
+            : PerfFlags.instance.diagLevel.value.priority;
+    if (_levelPriority(level) > threshold) return;
 
     final timestamp = DateTime.now().toString();
     final logEntry = '[$timestamp] [$level] $message';

@@ -1,7 +1,8 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:astral/core/perf/perf_flags.dart';
 import 'package:astral/core/services/service_manager.dart';
 
 /// UDP 日志捕获（单例）
@@ -66,6 +67,8 @@ class LogCapture {
   }
 
   void _addLogToSignal(String logEntry) {
+    _persistLog(logEntry);
+
     final currentLogs = List<String>.from(
       ServiceManager().appSettingsState.logs.value,
     );
@@ -76,5 +79,24 @@ class LogCapture {
     }
 
     ServiceManager().appSettingsState.logs.value = currentLogs;
+  }
+
+  /// 把 Rust 侧日志同步落盘（默认关闭，设置页「诊断日志」里开启）
+  void _persistLog(String logEntry) {
+    if (!PerfFlags.instance.diagUdpToFile.value) return;
+    try {
+      final executableDir = File(Platform.resolvedExecutable).parent.path;
+      final logDir = Directory('$executableDir${Platform.pathSeparator}log');
+      if (!logDir.existsSync()) {
+        logDir.createSync(recursive: true);
+      }
+      final file = File('${logDir.path}${Platform.pathSeparator}udp.log');
+      if (file.existsSync() && file.lengthSync() > 5 * 1024 * 1024) {
+        file.writeAsStringSync('');
+      }
+      file.writeAsStringSync('$logEntry\n', mode: FileMode.append, flush: true);
+    } catch (_) {
+      // 落盘失败不能影响内存日志
+    }
   }
 }

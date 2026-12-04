@@ -9,6 +9,7 @@ import 'package:astral/features/settings/pages/general/startup_page.dart';
 import 'package:astral/features/settings/pages/general/software_settings_page.dart';
 import 'package:astral/features/settings/pages/general/update_settings_page.dart';
 import 'package:astral/features/settings/pages/general/logs_page.dart';
+import 'package:astral/features/settings/pages/general/perf_flags_page.dart';
 
 class SettingsMainPage extends StatelessWidget {
   const SettingsMainPage({super.key});
@@ -86,6 +87,15 @@ class SettingsMainPage extends StatelessWidget {
             subtitle: '查看应用运行日志',
             onTap: () => _navigateToPage(context, const LogsPage()),
           ),
+
+          if (Platform.isWindows || Platform.isLinux || Platform.isMacOS)
+            _buildSettingsCard(
+              context,
+              icon: Icons.tune,
+              title: '性能与诊断',
+              subtitle: '实验性优化开关与文件日志设置',
+              onTap: () => _navigateToPage(context, const PerfFlagsPage()),
+            ),
         ],
       ),
     );

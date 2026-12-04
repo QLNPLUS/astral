@@ -49,6 +49,12 @@ class GlobalErrorHandler {
       stackTrace: details.stack,
     );
 
+    // 崩溃日志不受「诊断日志」开关影响，Release 也一定留痕
+    FileLogger().writeCrashLog(
+      'Flutter Error in $library\nContext: $context\nError: $errorMessage',
+      stackTrace: details.stack,
+    );
+
     // 如果是布局错误，记录警告而不是错误
     if (details.exception.toString().contains('overflow') ||
         details.exception.toString().contains('RenderFlex')) {
@@ -59,11 +65,16 @@ class GlobalErrorHandler {
   /// 记录一般错误
   static void _logError(String source, Object error, StackTrace stack) {
     FileLogger().error('$source: ${error.toString()}', stackTrace: stack);
+    FileLogger().writeCrashLog(
+      '$source: ${error.toString()}',
+      stackTrace: stack,
+    );
   }
 
   /// 手动记录错误
   static void logError(String message, {Object? error, StackTrace? stack}) {
     final fullMessage = error != null ? '$message: $error' : message;
     FileLogger().error(fullMessage, stackTrace: stack);
+    FileLogger().writeCrashLog(fullMessage, stackTrace: stack);
   }
 }

@@ -7,6 +7,7 @@ import 'package:astral/core/platform/startup_url_scheme.dart';
 import 'package:astral/core/bootstrap/log_capture.dart';
 import 'package:astral/core/bootstrap/file_logger.dart';
 import 'package:astral/core/bootstrap/global_error_handler.dart';
+import 'package:astral/core/perf/perf_flags.dart';
 import 'package:astral/core/database/app_data.dart';
 import 'package:astral/core/platform/window_manager.dart';
 import 'package:astral/core/services/service_manager.dart';
@@ -25,7 +26,11 @@ void main(List<String> args) async {
     isAutostart = true;
   }
 
-  // 初始化文件日志系统（Release 模式下不会创建文件）
+  // 先加载性能/诊断开关（默认全关；--safe-perf 强制全关），
+  // 再初始化日志系统，保证「诊断日志」开关在启动阶段就生效
+  await PerfFlags.instance.load(safeMode: args.contains('--safe-perf'));
+
+  // 初始化文件日志系统（Release 下默认不创建文件，开启诊断后才写）
   await FileLogger().init();
   GlobalErrorHandler.initialize();
 

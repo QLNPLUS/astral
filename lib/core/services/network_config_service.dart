@@ -1,4 +1,6 @@
-﻿import 'package:astral/core/database/dao/net_config_dao.dart';
+import 'package:astral/core/database/dao/net_config_dao.dart';
+import 'package:astral/core/perf/perf_counters.dart';
+import 'package:astral/core/perf/perf_flags.dart';
 import 'package:astral/core/states/network_config_state.dart';
 import 'package:astral/core/repositories/network_config_repository.dart';
 
@@ -15,8 +17,15 @@ class NetworkConfigService {
   }
 
   Future<void> updateIpv4(String value) async {
+    // 优化 1（默认关）：值没变化就不写数据库
+    if (PerfFlags.instance.ipv4WriteDedupe.value &&
+        state.ipv4.value == value) {
+      PerfCounters.instance.dbWritesSkipped++;
+      return;
+    }
     state.updateIpv4(value);
     await _repo.update((c) => c.ipv4 = value);
+    PerfCounters.instance.dbWrites++;
   }
 
   Future<void> updateDhcp(bool value) async {
