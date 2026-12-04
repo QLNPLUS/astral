@@ -62,6 +62,9 @@ class PerfFlags {
   /// 优化 3：窗口隐藏到托盘时轮询降到 10s，并跳过纯 UI 用的信号刷新
   final backgroundThrottle = signal(false);
 
+  /// 优化 4：服务器在线探测只在「服务器」页可见时运行，间隔 30s -> 60s
+  final serverProbeVisibility = signal(false);
+
   // ===== 诊断日志（默认关）=====
 
   /// Release 构建也写 `<exe>/log/astral_<date>.log`
@@ -84,7 +87,8 @@ class PerfFlags {
   bool get anyOptimizationEnabled =>
       ipv4WriteDedupe.value ||
       pollingThrottle.value ||
-      backgroundThrottle.value;
+      backgroundThrottle.value ||
+      serverProbeVisibility.value;
 
   String get configPath => p.join(
     File(Platform.resolvedExecutable).parent.path,
@@ -115,6 +119,9 @@ class PerfFlags {
         ipv4WriteDedupe.value = _asBool(optimizations['ipv4WriteDedupe']);
         pollingThrottle.value = _asBool(optimizations['pollingThrottle']);
         backgroundThrottle.value = _asBool(optimizations['backgroundThrottle']);
+        serverProbeVisibility.value = _asBool(
+          optimizations['serverProbeVisibility'],
+        );
       }
 
       final diagnostics = raw['diagnostics'];
@@ -134,6 +141,7 @@ class PerfFlags {
     ipv4WriteDedupe.value = false;
     pollingThrottle.value = false;
     backgroundThrottle.value = false;
+    serverProbeVisibility.value = false;
     diagFileLog.value = false;
     diagUdpToFile.value = false;
     diagLevel.value = LogLevel.error;
@@ -147,6 +155,7 @@ class PerfFlags {
       'ipv4WriteDedupe': ipv4WriteDedupe.value,
       'pollingThrottle': pollingThrottle.value,
       'backgroundThrottle': backgroundThrottle.value,
+      'serverProbeVisibility': serverProbeVisibility.value,
     },
     'diagnostics': {
       'fileLog': diagFileLog.value,
@@ -195,6 +204,11 @@ class PerfFlags {
 
   Future<bool> setBackgroundThrottle(bool value) async {
     backgroundThrottle.value = value;
+    return save();
+  }
+
+  Future<bool> setServerProbeVisibility(bool value) async {
+    serverProbeVisibility.value = value;
     return save();
   }
 

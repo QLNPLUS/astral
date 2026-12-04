@@ -1,4 +1,5 @@
-﻿import 'package:astral/core/services/service_manager.dart';
+import 'package:astral/core/perf/perf_flags.dart';
+import 'package:astral/core/services/service_manager.dart';
 import 'package:astral/core/models/server_mod.dart';
 import 'package:astral/core/states/server_status_state.dart';
 import 'package:astral/shared/utils/network/blocked_servers.dart';
@@ -19,21 +20,62 @@ class ServersPage extends BaseStatefulSettingsPage {
 }
 
 class _ServersPageState extends BaseStatefulSettingsPageState<ServersPage> {
+  /// 「服务器」页在主导航里的固定下标
+  static const int _serversTabIndex = 3;
+
+  EffectCleanup? _probeCleanup;
+
+  /// 旧实现只在启动时捕获一次服务器列表；优化关闭时保持这一语义
+  List<ServerMod>? _legacyServers;
+
   @override
   void initState() {
     super.initState();
-    // 启动服务器状态定期检测
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final servers = ServiceManager().serverState.servers.value;
-      ServiceManager().serverStatusState.startPeriodicCheck(
-        servers,
-        const Duration(seconds: 30),
-      );
+    // 优化 4 关闭时保持旧行为：页面常驻、恒定 30 秒轮询。
+    // 开启后改为「仅在本页可见时探测」，并把间隔放宽到 60 秒。
+    _probeCleanup = effect(() {
+      PerfFlags.instance.serverProbeVisibility.value;
+      ServiceManager().uiState.selectedIndex.value;
+      ServiceManager().uiState.isInBackground.value;
+      _syncProbe();
     });
   }
 
+  void _syncProbe() {
+    final status = ServiceManager().serverStatusState;
+    final optimizationOn = PerfFlags.instance.serverProbeVisibility.value;
+
+    if (!optimizationOn) {
+      _legacyServers ??= ServiceManager().serverState.servers.value;
+      if (!status.isRunning ||
+          status.currentInterval != const Duration(seconds: 30)) {
+        status.startPeriodicCheck(
+          () => _legacyServers ?? const [],
+          const Duration(seconds: 30),
+        );
+      }
+      return;
+    }
+
+    final visible =
+        ServiceManager().uiState.selectedIndex.value == _serversTabIndex &&
+        !ServiceManager().uiState.isInBackground.value;
+    if (!visible) {
+      status.stopPeriodicCheck();
+      return;
+    }
+    if (!status.isRunning ||
+        status.currentInterval != const Duration(seconds: 60)) {
+      status.startPeriodicCheck(_currentServers, const Duration(seconds: 60));
+    }
+  }
+
+  List<ServerMod> _currentServers() =>
+      ServiceManager().serverState.servers.value;
+
   @override
   void dispose() {
+    _probeCleanup?.call();
     ServiceManager().serverStatusState.stopPeriodicCheck();
     super.dispose();
   }

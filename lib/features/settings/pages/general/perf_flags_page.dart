@@ -82,6 +82,9 @@ class _PerfFlagsPageState extends BaseStatefulSettingsPageState<PerfFlagsPage> {
       ..writeln(
         '优化 3 backgroundThrottle: ${PerfFlags.instance.backgroundThrottle.value}',
       )
+      ..writeln(
+        '优化 4 serverProbeVisibility: ${PerfFlags.instance.serverProbeVisibility.value}',
+      )
       ..writeln('诊断 文件日志: ${PerfFlags.instance.diagFileLog.value}')
       ..writeln('诊断 UDP 落盘: ${PerfFlags.instance.diagUdpToFile.value}')
       ..writeln('诊断 级别: ${PerfFlags.instance.diagLevel.value.key}')
@@ -149,6 +152,14 @@ class _PerfFlagsPageState extends BaseStatefulSettingsPageState<PerfFlagsPage> {
               value: flags.backgroundThrottle.value,
               onChanged: (value) =>
                   _apply(flags.setBackgroundThrottle(value)),
+            ),
+            buildDivider(),
+            SwitchListTile(
+              title: const Text('优化 4：服务器探测仅在可见时'),
+              subtitle: const Text('只在「服务器」页可见时探测在线状态，间隔 30 秒 → 60 秒'),
+              value: flags.serverProbeVisibility.value,
+              onChanged: (value) =>
+                  _apply(flags.setServerProbeVisibility(value)),
             ),
           ],
         ),

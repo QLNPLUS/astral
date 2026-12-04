@@ -21,21 +21,31 @@ class ServerStatusState {
 
   // 定时器
   Timer? _checkTimer;
+  Duration? _currentInterval;
 
-  // 初始化定期检查
-  void startPeriodicCheck(List<ServerMod> servers, Duration interval) {
+  bool get isRunning => _checkTimer != null;
+
+  Duration? get currentInterval => _currentInterval;
+
+  /// 初始化定期检查。[getServers] 每拍重新读取，避免服务器增删后仍探测旧列表。
+  void startPeriodicCheck(
+    List<ServerMod> Function() getServers,
+    Duration interval,
+  ) {
     _checkTimer?.cancel();
+    _currentInterval = interval;
     _checkTimer = Timer.periodic(interval, (_) {
-      _checkServersStatus(servers);
+      _checkServersStatus(getServers());
     });
     // 立即执行一次检查
-    _checkServersStatus(servers);
+    _checkServersStatus(getServers());
   }
 
   // 停止定期检查
   void stopPeriodicCheck() {
     _checkTimer?.cancel();
     _checkTimer = null;
+    _currentInterval = null;
   }
 
   // 检查所有服务器状态
