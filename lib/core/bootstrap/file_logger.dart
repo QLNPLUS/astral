@@ -268,6 +268,16 @@ class FileLogger {
   }
 
   /// 直接写入日志（不经过队列）
+  /// 写入一条不受日志级别过滤的诊断行（只要文件日志处于开启状态）。
+  ///
+  /// 用于 `[PERF]` 这类需要稳定留痕的周期性摘要：即使级别设为「仅错误」，
+  /// 只要用户主动开了文件日志，也能在文件里看到优化是否生效。
+  Future<void> writeDiagnostic(String message) async {
+    if (!_isInitialized || !_enabled || _logSink == null) return;
+    final timestamp = DateTime.now().toString();
+    await _writeLog('[$timestamp] $message');
+  }
+
   Future<void> _writeLog(String message) async {
     try {
       _logSink?.writeln(message);

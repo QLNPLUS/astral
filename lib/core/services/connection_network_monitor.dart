@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:astral/core/bootstrap/file_logger.dart';
 import 'package:astral/core/perf/perf_counters.dart';
 import 'package:astral/core/perf/perf_flags.dart';
 import 'package:astral/core/services/notification_service.dart';
@@ -17,6 +18,10 @@ class ConnectionNetworkMonitor {
   /// 1 秒心跳计数：优化开关全关时恒为 1，与原实现逐拍一致
   int _heartbeat = 0;
   int connectionDuration = 0;
+
+  /// [PERF] 摘要窗口
+  DateTime _summaryWindowStart = DateTime.now();
+  Map<String, int> _lastSummarySnapshot = PerfCounters.instance.snapshot();
 
   bool get isActive => _timer != null;
 
@@ -41,7 +46,18 @@ class ConnectionNetworkMonitor {
   void start() {
     _timer?.cancel();
     _heartbeat = 0;
+    _summaryWindowStart = DateTime.now();
+    _lastSummarySnapshot = PerfCounters.instance.snapshot();
+    final flags = PerfFlags.instance;
+    FileLogger().writeDiagnostic(
+      '[PERF] monitor start interval=${_requiredHeartbeats}s '
+      'dedupe=${flags.ipv4WriteDedupe.value} '
+      'poll=${flags.pollingThrottle.value} '
+      'bg=${flags.backgroundThrottle.value} '
+      'probe=${flags.serverProbeVisibility.value}',
+    );
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _maybeWritePerfSummary();
       _heartbeat++;
       if (_heartbeat < _requiredHeartbeats) {
         PerfCounters.instance.pollingSkipped++;
@@ -52,10 +68,37 @@ class ConnectionNetworkMonitor {
     });
   }
 
+  /// 每 60 秒写一行 [PERF] 摘要；只在「诊断日志」开启时写，正常使用零开销。
+  void _maybeWritePerfSummary() {
+    if (!PerfFlags.instance.diagFileLog.value) return;
+    final now = DateTime.now();
+    final seconds = now.difference(_summaryWindowStart).inSeconds;
+    if (seconds < 60) return;
+
+    final current = PerfCounters.instance.snapshot();
+    final delta = <String, int>{
+      for (final entry in current.entries)
+        entry.key: entry.value - (_lastSummarySnapshot[entry.key] ?? 0),
+    };
+    _lastSummarySnapshot = current;
+    _summaryWindowStart = now;
+
+    final hidden = ServiceManager().uiState.isInBackground.value;
+    FileLogger().writeDiagnostic(
+      '[PERF] hidden=$hidden interval=${_requiredHeartbeats}s '
+      'window=${seconds}s ticks=${delta['pollingTicks'] ?? 0} '
+      'skipped=${delta['pollingSkipped'] ?? 0} '
+      'ffi=${delta['ffiCalls'] ?? 0} '
+      'dbw=${delta['dbWrites'] ?? 0} '
+      'dbws=${delta['dbWritesSkipped'] ?? 0}',
+    );
+  }
+
   void stop() {
     _timer?.cancel();
     _timer = null;
     _busy = false;
+    FileLogger().writeDiagnostic('[PERF] monitor stop');
   }
 
   void resetDuration() {
